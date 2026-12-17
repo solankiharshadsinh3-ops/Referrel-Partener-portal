@@ -1,0 +1,6 @@
+{
+  "name": "DigWeb Expert – Referral Partner Portal",
+  "description": "Official Referral Partner registration portal and private Founder management console for DigWeb Expert.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
