@@ -10,19 +10,63 @@ import type {
 } from '../types/portal';
 import { normalizeEmail, normalizeInstagramHandle } from '../utils/validation';
 
-const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ?? '';
-const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ?? '';
+const envSupabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ?? '';
+const envSupabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ?? '';
 
-export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+export let isSupabaseConfigured = Boolean(envSupabaseUrl && envSupabaseAnonKey);
 
-export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey, {
+export let supabase: SupabaseClient | null = isSupabaseConfigured
+  ? createClient(envSupabaseUrl, envSupabaseAnonKey, {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
       },
     })
   : null;
+
+let serverRegistrationReady = false;
+let hydrationPromise: Promise<boolean> | null = null;
+
+export async function hydratePublicConfig(): Promise<boolean> {
+  if (supabase || serverRegistrationReady) {
+    return true;
+  }
+  if (hydrationPromise) {
+    return hydrationPromise;
+  }
+
+  hydrationPromise = (async () => {
+    try {
+      const res = await fetch('/api/public/config', { cache: 'no-store' });
+      if (!res.ok) return false;
+      const data = (await res.json()) as {
+        configured?: boolean;
+        serverRegistrationReady?: boolean;
+        supabaseUrl?: string;
+        supabaseAnonKey?: string;
+      };
+      if (data.supabaseUrl && data.supabaseAnonKey && !supabase) {
+        supabase = createClient(data.supabaseUrl, data.supabaseAnonKey, {
+          auth: {
+            persistSession: false,
+            autoRefreshToken: false,
+          },
+        });
+        isSupabaseConfigured = true;
+      }
+      if (data.serverRegistrationReady) {
+        serverRegistrationReady = true;
+      }
+      return Boolean(supabase || serverRegistrationReady);
+    } catch {
+      return false;
+    } finally {
+      hydrationPromise = null;
+    }
+  })();
+
+  return hydrationPromise;
+}
 
 // Session Bearer token held strictly in JS memory (never in localStorage/sessionStorage)
 let adminBearerToken: string | null = null;
@@ -39,19 +83,41 @@ export class PortalServiceError extends Error {
   }
 }
 
-function requireClient(): SupabaseClient {
+export async function registerPromoter(input: PromoterRegistrationInput): Promise<void> {
+  if (!supabase && !serverRegistrationReady) {
+    await hydratePublicConfig();
+  }
+
+  if (!supabase && serverRegistrationReady) {
+    const res = await fetch('/api/public/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(input),
+    });
+    const payload = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      code?: string;
+      field?: 'email' | 'phone' | 'general';
+    };
+    if (!res.ok) {
+      throw new PortalServiceError(
+        payload.error || 'Unable to complete your registration right now. Please try again.',
+        payload.code,
+        payload.field || 'general'
+      );
+    }
+    return;
+  }
+
   if (!supabase) {
     throw new PortalServiceError(
-      'Supabase is not configured yet. Connect VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable live registration.',
+      'Supabase is not configured yet. Connect VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Settings → Secrets to enable live registration.',
       'SUPABASE_NOT_CONFIGURED',
       'general'
     );
   }
-  return supabase;
-}
 
-export async function registerPromoter(input: PromoterRegistrationInput): Promise<void> {
-  const client = requireClient();
+  const client = supabase;
 
   const basePayload = {
     promoter_id: '',

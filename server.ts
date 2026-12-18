@@ -142,6 +142,18 @@ function getSupabaseAdminClient(): SupabaseClient | null {
   });
 }
 
+function getSupabasePublicClient(): SupabaseClient | null {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const anonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || '').trim();
+  if (!url || !anonKey) return null;
+  return createClient(url, anonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
+
 function isSupabaseUrlConfigured(): boolean {
   return Boolean((process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim());
 }
@@ -163,6 +175,146 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '256kb' }));
+
+  // Runtime public configuration for environments where Vite build didn't embed VITE_* env vars
+  app.get('/api/public/config', (_req: Request, res: Response) => {
+    const supabaseUrl = (process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || '').trim();
+    const supabaseAnonKey = (
+      process.env.VITE_SUPABASE_ANON_KEY ||
+      process.env.SUPABASE_ANON_KEY ||
+      ''
+    ).trim();
+    const hasServiceRole = Boolean((process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim());
+    const configured = Boolean(supabaseUrl && supabaseAnonKey);
+    const serverRegistrationReady = Boolean(supabaseUrl && (supabaseAnonKey || hasServiceRole));
+
+    res.json({
+      configured,
+      serverRegistrationReady,
+      supabaseUrl,
+      supabaseAnonKey,
+    });
+  });
+
+  // Public Partner registration proxy (used when runtime secrets are only available on the server)
+  app.post('/api/public/register', async (req: Request, res: Response) => {
+    const client = getSupabaseAdminClient() ?? getSupabasePublicClient();
+    if (!client) {
+      res.status(503).json({
+        code: 'SUPABASE_NOT_CONFIGURED',
+        error:
+          'Supabase is not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY in Settings → Secrets.',
+      });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const fullName = typeof body.full_name === 'string' ? body.full_name.trim() : '';
+    const gender = body.gender === 'Male' || body.gender === 'Female' ? body.gender : '';
+    const rawIg = typeof body.instagram_id === 'string' ? body.instagram_id.trim() : '';
+    const igClean = rawIg.replace(/^@+/, '').trim();
+    const instagramId = igClean ? `@${igClean}` : '';
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    const phone = typeof body.phone === 'string' ? body.phone.trim() : '';
+    const location = typeof body.location === 'string' ? body.location.trim() : '';
+    const consentAccepted = body.consent_accepted === true;
+
+    if (fullName.length < 2) {
+      res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+      return;
+    }
+    if (!gender) {
+      res.status(400).json({ error: 'Please select Male or Female.' });
+      return;
+    }
+    if (!/^[a-zA-Z0-9._]{2,30}$/.test(igClean)) {
+      res.status(400).json({ error: 'Enter a valid Instagram handle.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+    if (!isValidMobile(phone)) {
+      res.status(400).json({ error: 'Please enter a valid 10 to 15 digit mobile number.' });
+      return;
+    }
+    if (location.length < 3) {
+      res.status(400).json({ error: 'Please enter your city and state.' });
+      return;
+    }
+    if (!consentAccepted) {
+      res.status(400).json({ error: 'Please accept the consent agreement.' });
+      return;
+    }
+
+    const basePayload = {
+      promoter_id: '',
+      full_name: fullName,
+      instagram_id: instagramId,
+      email,
+      phone,
+      location,
+      consent_accepted: true,
+    };
+
+    let { error } = await client.from('promoters').insert({
+      ...basePayload,
+      gender,
+    });
+
+    if (
+      error &&
+      (error.code === 'PGRST204' || error.code === '42703') &&
+      `${error.message} ${error.details ?? ''}`.toLowerCase().includes('gender')
+    ) {
+      const retry = await client.from('promoters').insert(basePayload);
+      error = retry.error;
+    }
+
+    if (error) {
+      if (error.code === 'PGRST205' || error.code === '42P01') {
+        res.status(503).json({
+          code: 'SCHEMA_NOT_INITIALIZED',
+          error:
+            'Connected to Supabase, but database tables are not initialized yet. Please run supabase/schema.sql in your Supabase SQL Editor.',
+        });
+        return;
+      }
+      if (error.code === '23505') {
+        const msg = `${error.message} ${error.details ?? ''}`.toLowerCase();
+        if (msg.includes('email')) {
+          res.status(409).json({
+            code: 'DUPLICATE_EMAIL',
+            field: 'email',
+            error: 'This email address is already registered as a DigWeb Expert Referral Partner.',
+          });
+          return;
+        }
+        if (msg.includes('phone')) {
+          res.status(409).json({
+            code: 'DUPLICATE_PHONE',
+            field: 'phone',
+            error: 'This mobile number is already registered as a DigWeb Expert Referral Partner.',
+          });
+          return;
+        }
+        res.status(409).json({
+          code: 'DUPLICATE_RECORD',
+          error: 'A registration with this email or mobile number already exists.',
+        });
+        return;
+      }
+
+      res.status(500).json({
+        code: error.code,
+        error: error.message || 'Unable to complete your registration right now.',
+      });
+      return;
+    }
+
+    res.status(201).json({ ok: true });
+  });
 
   // Admin auth status
   app.get('/api/admin/status', (_req: Request, res: Response) => {

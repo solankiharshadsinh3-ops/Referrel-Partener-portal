@@ -13,6 +13,7 @@ import {
   User,
 } from 'lucide-react';
 import {
+  hydratePublicConfig,
   isSupabaseConfigured,
   PortalServiceError,
   registerPromoter,
@@ -75,6 +76,12 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const lastSubmittedFingerprintRef = useRef<string | null>(null);
   const formSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) {
+      void hydratePublicConfig();
+    }
+  }, []);
 
   useEffect(() => {
     const onScroll = () => {
@@ -483,24 +490,6 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                       />
                     </div>
                   </div>
-
-                  {!isSupabaseConfigured && (
-                    <div
-                      role="status"
-                      className="mt-6 flex items-start gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
-                    >
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-                      <div>
-                        <p className="font-semibold">Supabase connection required</p>
-                        <p className="mt-1 text-xs leading-relaxed text-amber-800">
-                          Configure <code className="font-mono">VITE_SUPABASE_URL</code> and{' '}
-                          <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> in your
-                          environment secrets and apply <code className="font-mono">supabase/schema.sql</code>{' '}
-                          to enable live partner registration.
-                        </p>
-                      </div>
-                    </div>
-                  )}
 
                   {errors.general && (
                     <div
