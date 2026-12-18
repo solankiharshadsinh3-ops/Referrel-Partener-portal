@@ -26,6 +26,7 @@ import {
   normalizeInstagramHandle,
   normalizePhoneDigits,
 } from '../utils/validation';
+import { SoundToggle } from '../context/SoundContext';
 import { LanguageSwitcher, useLanguage } from '../i18n/LanguageContext';
 import type { PromoterGender } from '../types/portal';
 import { CongratulationsModal } from './CongratulationsModal';
@@ -284,7 +285,10 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                 <p className="text-xs font-semibold tracking-wider text-[#DFC073]">
                   {t.heroKicker}
                 </p>
-                <LanguageSwitcher variant="dark" />
+                <div className="flex flex-wrap items-center gap-2">
+                  <SoundToggle variant="dark" />
+                  <LanguageSwitcher variant="dark" />
+                </div>
               </div>
               <h1 className="font-display text-[clamp(2.15rem,3.8vw,3.3rem)] font-extrabold leading-[1.15] tracking-[-0.02em] text-white [text-wrap:balance]">
                 {t.heroTitle}
@@ -478,7 +482,10 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                       <h3 className="font-display text-xl font-extrabold tracking-[-0.01em] text-[#0B1426]">
                         {t.formTitle}
                       </h3>
-                      <LanguageSwitcher variant="light" />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <SoundToggle variant="light" />
+                        <LanguageSwitcher variant="light" />
+                      </div>
                     </div>
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                       <p className="text-sm text-slate-500">{t.formSubtitle}</p>

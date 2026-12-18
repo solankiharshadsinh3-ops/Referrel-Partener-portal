@@ -17,6 +17,7 @@ import {
   setupFirstFounderAdmin,
   verifyAuthorizedFounder,
 } from '../lib/supabase';
+import { SoundToggle } from '../context/SoundContext';
 import { LanguageSwitcher, useLanguage } from '../i18n/LanguageContext';
 import type { AdminStatus, AdminUser } from '../types/portal';
 import { getPasswordStrengthChecks, isStrongPassword } from '../utils/validation';
@@ -126,7 +127,10 @@ export const FounderLogin: React.FC<FounderLoginProps> = ({ onSuccess, onBackToP
           <ArrowLeft className="h-4 w-4" />
           <span>{t.returnToPublic}</span>
         </button>
-        <LanguageSwitcher variant="dark" />
+        <div className="flex flex-wrap items-center gap-2">
+          <SoundToggle variant="dark" />
+          <LanguageSwitcher variant="dark" />
+        </div>
       </div>
 
       <div className="mx-auto my-8 w-full max-w-md">

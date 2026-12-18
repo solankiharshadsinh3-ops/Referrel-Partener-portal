@@ -17,6 +17,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { SoundToggle } from '../context/SoundContext';
 import { LanguageSwitcher, useLanguage } from '../i18n/LanguageContext';
 import {
   fetchPromoters,
@@ -419,6 +420,7 @@ export const FounderDashboard: React.FC<FounderDashboardProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <SoundToggle variant="light" />
             <LanguageSwitcher variant="light" />
             <button
               type="button"

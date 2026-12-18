@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { FounderDashboard } from './components/FounderDashboard';
 import { FounderLogin } from './components/FounderLogin';
 import { PublicPortal } from './components/PublicPortal';
+import { SoundProvider } from './context/SoundContext';
 import { LanguageProvider } from './i18n/LanguageContext';
 import { verifyAuthorizedFounder } from './lib/supabase';
 import type { AdminUser } from './types/portal';
@@ -125,7 +126,9 @@ function AppContent() {
 export default function App() {
   return (
     <LanguageProvider>
-      <AppContent />
+      <SoundProvider>
+        <AppContent />
+      </SoundProvider>
     </LanguageProvider>
   );
 }

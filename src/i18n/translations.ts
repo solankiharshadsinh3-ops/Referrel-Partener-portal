@@ -127,6 +127,10 @@ export interface PortalTranslations {
   exportCsv: string;
   exportExcel: string;
   languageLabel: string;
+  soundOnLabel: string;
+  soundOffLabel: string;
+  soundMuteAria: string;
+  soundUnmuteAria: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, PortalTranslations> = {
@@ -279,6 +283,10 @@ export const TRANSLATIONS: Record<AppLanguage, PortalTranslations> = {
     exportCsv: 'Export CSV',
     exportExcel: 'Export Excel',
     languageLabel: 'Language',
+    soundOnLabel: 'Sound ON',
+    soundOffLabel: 'Sound OFF',
+    soundMuteAria: 'Turn UI click sound off',
+    soundUnmuteAria: 'Turn UI click sound on',
   },
 
   gu: {
@@ -428,6 +436,10 @@ export const TRANSLATIONS: Record<AppLanguage, PortalTranslations> = {
     exportCsv: 'CSV એક્સપોર્ટ',
     exportExcel: 'Excel એક્સપોર્ટ',
     languageLabel: 'ભાષા',
+    soundOnLabel: 'સાઉન્ડ ON',
+    soundOffLabel: 'સાઉન્ડ OFF',
+    soundMuteAria: 'UI ક્લિક સાઉન્ડ બંધ કરો',
+    soundUnmuteAria: 'UI ક્લિક સાઉન્ડ ચાલુ કરો',
   },
 
   hi: {
@@ -577,5 +589,9 @@ export const TRANSLATIONS: Record<AppLanguage, PortalTranslations> = {
     exportCsv: 'CSV एक्सपोर्ट',
     exportExcel: 'Excel एक्सपोर्ट',
     languageLabel: 'भाषा',
+    soundOnLabel: 'साउंड ON',
+    soundOffLabel: 'साउंड OFF',
+    soundMuteAria: 'UI क्लिक साउंड बंद करें',
+    soundUnmuteAria: 'UI क्लिक साउंड चालू करें',
   },
 };
