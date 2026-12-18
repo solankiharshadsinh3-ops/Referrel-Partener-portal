@@ -4,6 +4,7 @@ import { useLanguage } from '../i18n/LanguageContext';
 
 interface CongratulationsModalProps {
   open: boolean;
+  partnerName?: string;
   onClose: () => void;
 }
 
@@ -18,8 +19,16 @@ const CONFETTI_PIECES = [
   { left: '91%', delay: '160ms', color: '#DFC073' },
 ];
 
-export const CongratulationsModal: React.FC<CongratulationsModalProps> = ({ open, onClose }) => {
+export const CongratulationsModal: React.FC<CongratulationsModalProps> = ({
+  open,
+  partnerName,
+  onClose,
+}) => {
   const { t } = useLanguage();
+  const cleanName = partnerName?.trim();
+  const personalizedHeading = cleanName
+    ? `${t.congratsHeading.replace(/!$/, '')}, ${cleanName}!`
+    : t.congratsHeading;
 
   useEffect(() => {
     if (!open) return;
@@ -71,15 +80,15 @@ export const CongratulationsModal: React.FC<CongratulationsModalProps> = ({ open
             <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-[#C9A24A]/40 bg-[#C9A24A]/15 text-[#DFC073]">
               <CheckCircle2 className="h-6 w-6" />
             </div>
-            <div>
+            <div className="min-w-0 pr-8">
               <p className="text-xs font-medium tracking-wider text-[#DFC073]">
                 {t.congratsKicker}
               </p>
               <h3
                 id="congrats-heading"
-                className="font-display text-2xl font-bold tracking-tight text-white"
+                className="break-words font-display text-2xl font-bold tracking-tight text-white"
               >
-                {t.congratsHeading}
+                {personalizedHeading}
               </h3>
             </div>
           </div>

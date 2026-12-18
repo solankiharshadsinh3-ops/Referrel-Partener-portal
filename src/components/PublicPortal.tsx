@@ -71,6 +71,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showCongrats, setShowCongrats] = useState(false);
+  const [submittedPartnerName, setSubmittedPartnerName] = useState('');
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [scrollProgress, setScrollProgress] = useState(0);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
@@ -178,6 +179,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
       return;
     }
 
+    const partnerName = form.full_name.trim();
     setIsSubmitting(true);
     setErrors({});
 
@@ -187,6 +189,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
         gender: form.gender as PromoterGender,
       });
       lastSubmittedFingerprintRef.current = fingerprint;
+      setSubmittedPartnerName(partnerName);
       setForm(INITIAL_FORM);
       setShowCongrats(true);
     } catch (err) {
@@ -805,7 +808,11 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
         </div>
       </footer>
 
-      <CongratulationsModal open={showCongrats} onClose={() => setShowCongrats(false)} />
+      <CongratulationsModal
+        open={showCongrats}
+        partnerName={submittedPartnerName}
+        onClose={() => setShowCongrats(false)}
+      />
     </div>
   );
 };
