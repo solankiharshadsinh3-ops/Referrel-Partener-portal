@@ -31,6 +31,7 @@ export function exportPromotersCsv(promoters: Promoter[]): void {
   const headers = [
     'Promoter ID',
     'Full Name',
+    'Gender',
     'Instagram ID',
     'Email Address',
     'Mobile Number',
@@ -42,6 +43,7 @@ export function exportPromotersCsv(promoters: Promoter[]): void {
   const rows = promoters.map((p) => [
     p.promoter_id,
     p.full_name,
+    p.gender ?? '—',
     p.instagram_id,
     p.email,
     p.phone,
@@ -58,6 +60,7 @@ export async function exportPromotersExcel(promoters: Promoter[]): Promise<void>
   const headerRow: Row = [
     { value: 'Promoter ID', fontWeight: 'bold' },
     { value: 'Full Name', fontWeight: 'bold' },
+    { value: 'Gender', fontWeight: 'bold' },
     { value: 'Instagram ID', fontWeight: 'bold' },
     { value: 'Email Address', fontWeight: 'bold' },
     { value: 'Mobile Number', fontWeight: 'bold' },
@@ -69,6 +72,7 @@ export async function exportPromotersExcel(promoters: Promoter[]): Promise<void>
   const dataRows: Row[] = promoters.map((p) => [
     { type: String, value: p.promoter_id },
     { type: String, value: p.full_name },
+    { type: String, value: p.gender ?? '—' },
     { type: String, value: p.instagram_id },
     { type: String, value: p.email },
     { type: String, value: p.phone },
@@ -84,6 +88,7 @@ export async function exportPromotersExcel(promoters: Promoter[]): Promise<void>
     columns: [
       { width: 16 },
       { width: 24 },
+      { width: 12 },
       { width: 22 },
       { width: 28 },
       { width: 18 },

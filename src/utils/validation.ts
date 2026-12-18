@@ -92,3 +92,27 @@ export function toLocalIsoDateKey(iso: string): string {
   const day = String(d.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
 }
+
+export interface PasswordStrengthChecks {
+  minLength: boolean;
+  hasUppercase: boolean;
+  hasLowercase: boolean;
+  hasNumber: boolean;
+  hasSpecial: boolean;
+}
+
+export function getPasswordStrengthChecks(password: string): PasswordStrengthChecks {
+  return {
+    minLength: password.length >= 8,
+    hasUppercase: /[A-Z]/.test(password),
+    hasLowercase: /[a-z]/.test(password),
+    hasNumber: /[0-9]/.test(password),
+    hasSpecial: /[^A-Za-z0-9]/.test(password),
+  };
+}
+
+export function isStrongPassword(password: string): boolean {
+  const c = getPasswordStrengthChecks(password);
+  return c.minLength && c.hasUppercase && c.hasLowercase && c.hasNumber && c.hasSpecial;
+}
+

@@ -1,5 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
+  AdminStatus,
   AdminUser,
   PaymentStatus,
   Promoter,
@@ -17,12 +18,14 @@ export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
+        persistSession: false,
+        autoRefreshToken: false,
       },
     })
   : null;
+
+// Session Bearer token held strictly in JS memory (never in localStorage/sessionStorage)
+let adminBearerToken: string | null = null;
 
 export class PortalServiceError extends Error {
   code?: string;
@@ -39,7 +42,7 @@ export class PortalServiceError extends Error {
 function requireClient(): SupabaseClient {
   if (!supabase) {
     throw new PortalServiceError(
-      'Supabase is not configured yet. Connect VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable live database operations.',
+      'Supabase is not configured yet. Connect VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to enable live registration.',
       'SUPABASE_NOT_CONFIGURED',
       'general'
     );
@@ -50,8 +53,7 @@ function requireClient(): SupabaseClient {
 export async function registerPromoter(input: PromoterRegistrationInput): Promise<void> {
   const client = requireClient();
 
-  // Public RLS allows write-only INSERT; omit .select() so anon never attempts a SELECT.
-  const { error } = await client.from('promoters').insert({
+  const basePayload = {
     promoter_id: '',
     full_name: input.full_name.trim(),
     instagram_id: normalizeInstagramHandle(input.instagram_id),
@@ -59,9 +61,31 @@ export async function registerPromoter(input: PromoterRegistrationInput): Promis
     phone: input.phone.trim(),
     location: input.location.trim(),
     consent_accepted: input.consent_accepted,
+  };
+
+  // Public RLS allows write-only INSERT; omit .select() so anon never attempts a SELECT.
+  let { error } = await client.from('promoters').insert({
+    ...basePayload,
+    gender: input.gender,
   });
 
+  if (
+    error &&
+    (error.code === 'PGRST204' || error.code === '42703') &&
+    `${error.message} ${error.details ?? ''}`.toLowerCase().includes('gender')
+  ) {
+    const retry = await client.from('promoters').insert(basePayload);
+    error = retry.error;
+  }
+
   if (error) {
+    if (error.code === 'PGRST205' || error.code === '42P01') {
+      throw new PortalServiceError(
+        'Connected to Supabase, but database tables are not initialized yet. Please run supabase/schema.sql in your Supabase SQL Editor.',
+        'SCHEMA_NOT_INITIALIZED',
+        'general'
+      );
+    }
     if (error.code === '23505') {
       const msg = `${error.message} ${error.details ?? ''}`.toLowerCase();
       if (msg.includes('email')) {
@@ -93,119 +117,114 @@ export async function registerPromoter(input: PromoterRegistrationInput): Promis
   }
 }
 
-export async function verifyAuthorizedFounder(): Promise<AdminUser | null> {
-  if (!supabase) return null;
-
-  const {
-    data: { user },
-    error: userError,
-  } = await supabase.auth.getUser();
-
-  if (userError || !user) {
-    return null;
+async function adminFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (!headers.has('Content-Type') && init.body) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (adminBearerToken) {
+    headers.set('Authorization', `Bearer ${adminBearerToken}`);
   }
 
-  const { data, error } = await supabase
-    .from('admin_users')
-    .select('id, auth_user_id, role, created_at')
-    .eq('auth_user_id', user.id)
-    .in('role', ['founder', 'super_admin'])
-    .maybeSingle();
-
-  if (error || !data) {
-    return null;
-  }
-
-  return data as AdminUser;
-}
-
-export async function signInFounder(email: string, password: string): Promise<AdminUser> {
-  const client = requireClient();
-
-  const { data, error } = await client.auth.signInWithPassword({
-    email: normalizeEmail(email),
-    password,
+  const res = await fetch(path, {
+    ...init,
+    headers,
   });
 
-  if (error || !data.user) {
+  const payload = (await res.json().catch(() => ({}))) as {
+    error?: string;
+    code?: string;
+  } & T;
+
+  if (!res.ok) {
+    if (res.status === 401) {
+      adminBearerToken = null;
+    }
     throw new PortalServiceError(
-      error?.message || 'Invalid Founder email or password.',
-      error?.code || 'AUTH_FAILED'
+      payload.error || 'Request failed. Please try again.',
+      payload.code || String(res.status)
     );
   }
 
-  const { data: adminRecord, error: adminError } = await client
-    .from('admin_users')
-    .select('id, auth_user_id, role, created_at')
-    .eq('auth_user_id', data.user.id)
-    .in('role', ['founder', 'super_admin'])
-    .maybeSingle();
+  return payload;
+}
 
-  if (adminError || !adminRecord) {
-    await client.auth.signOut();
-    throw new PortalServiceError(
-      'Access denied. This account is not authorized for the Founder Admin Panel.',
-      'NOT_AUTHORIZED'
-    );
+export async function getAdminStatus(): Promise<AdminStatus> {
+  return adminFetch<AdminStatus>('/api/admin/status');
+}
+
+export async function setupFirstFounderAdmin(
+  userId: string,
+  password: string
+): Promise<AdminUser> {
+  const data = await adminFetch<{
+    token: string;
+    userId: string;
+    role: 'founder';
+    supabaseAdminReady: boolean;
+  }>('/api/admin/setup', {
+    method: 'POST',
+    body: JSON.stringify({ userId: userId.trim(), password }),
+  });
+
+  adminBearerToken = data.token;
+  return {
+    userId: data.userId,
+    role: data.role,
+    mode: 'claimed',
+    supabaseAdminReady: data.supabaseAdminReady,
+  };
+}
+
+export async function loginFounderAdmin(userId: string, password: string): Promise<AdminUser> {
+  const data = await adminFetch<{
+    token: string;
+    userId: string;
+    role: 'founder';
+    supabaseAdminReady: boolean;
+  }>('/api/admin/login', {
+    method: 'POST',
+    body: JSON.stringify({ userId: userId.trim(), password }),
+  });
+
+  adminBearerToken = data.token;
+  return {
+    userId: data.userId,
+    role: data.role,
+    mode: 'claimed',
+    supabaseAdminReady: data.supabaseAdminReady,
+  };
+}
+
+export async function verifyAuthorizedFounder(): Promise<AdminUser | null> {
+  if (!adminBearerToken) return null;
+  try {
+    return await adminFetch<AdminUser>('/api/admin/me');
+  } catch {
+    adminBearerToken = null;
+    return null;
   }
-
-  return adminRecord as AdminUser;
 }
 
 export async function signOutFounder(): Promise<void> {
-  if (!supabase) return;
-  await supabase.auth.signOut();
+  adminBearerToken = null;
+}
+
+export async function updateFounderPassword(newPassword: string): Promise<void> {
+  await adminFetch<{ ok: boolean }>('/api/admin/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ password: newPassword }),
+  });
 }
 
 export async function fetchPromoters(): Promise<Promoter[]> {
-  const client = requireClient();
-  const { data, error } = await client
-    .from('promoters')
-    .select('id, promoter_id, full_name, instagram_id, email, phone, location, joined_at, consent_accepted')
-    .order('joined_at', { ascending: false });
-
-  if (error) {
-    throw new PortalServiceError(error.message || 'Failed to load registered promoters.', error.code);
-  }
-
-  return (data ?? []) as Promoter[];
+  const res = await adminFetch<{ data: Promoter[] }>('/api/admin/promoters');
+  return res.data ?? [];
 }
 
 export async function fetchReferrals(): Promise<ReferralWithPromoter[]> {
-  const client = requireClient();
-  const { data, error } = await client
-    .from('referrals')
-    .select(`
-      id,
-      referral_id,
-      promoter_id,
-      business_name,
-      business_category,
-      client_phone,
-      referral_description,
-      commission_type,
-      commission_percentage,
-      commission_amount,
-      referral_date,
-      payment_status,
-      created_at,
-      updated_at,
-      promoter:promoters (
-        id,
-        promoter_id,
-        full_name,
-        instagram_id,
-        phone,
-        location
-      )
-    `)
-    .order('created_at', { ascending: false });
-
-  if (error) {
-    throw new PortalServiceError(error.message || 'Failed to load referral records.', error.code);
-  }
-
-  return ((data ?? []) as unknown as ReferralWithPromoter[]).map((row) => ({
+  const res = await adminFetch<{ data: ReferralWithPromoter[] }>('/api/admin/referrals');
+  return (res.data ?? []).map((row) => ({
     ...row,
     commission_percentage: Number(row.commission_percentage),
     commission_amount: Number(row.commission_amount),
@@ -214,54 +233,12 @@ export async function fetchReferrals(): Promise<ReferralWithPromoter[]> {
 }
 
 export async function createReferral(input: ReferralInput): Promise<ReferralWithPromoter> {
-  const client = requireClient();
+  const res = await adminFetch<{ data: ReferralWithPromoter }>('/api/admin/referrals', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
 
-  const { data, error } = await client
-    .from('referrals')
-    .insert({
-      referral_id: '',
-      promoter_id: input.promoter_id,
-      business_name: input.business_name.trim(),
-      business_category: input.business_category.trim(),
-      client_phone: input.client_phone.trim(),
-      referral_description: input.referral_description.trim(),
-      commission_type: input.commission_type,
-      commission_percentage: input.commission_percentage,
-      commission_amount: input.commission_amount,
-      referral_date: input.referral_date,
-      payment_status: input.payment_status,
-    })
-    .select(`
-      id,
-      referral_id,
-      promoter_id,
-      business_name,
-      business_category,
-      client_phone,
-      referral_description,
-      commission_type,
-      commission_percentage,
-      commission_amount,
-      referral_date,
-      payment_status,
-      created_at,
-      updated_at,
-      promoter:promoters (
-        id,
-        promoter_id,
-        full_name,
-        instagram_id,
-        phone,
-        location
-      )
-    `)
-    .single();
-
-  if (error || !data) {
-    throw new PortalServiceError(error?.message || 'Failed to save referral record.', error?.code);
-  }
-
-  const row = data as unknown as ReferralWithPromoter;
+  const row = res.data;
   return {
     ...row,
     commission_percentage: Number(row.commission_percentage),
@@ -270,55 +247,16 @@ export async function createReferral(input: ReferralInput): Promise<ReferralWith
   };
 }
 
-export async function updateReferral(id: string, input: ReferralInput): Promise<ReferralWithPromoter> {
-  const client = requireClient();
+export async function updateReferral(
+  id: string,
+  input: ReferralInput
+): Promise<ReferralWithPromoter> {
+  const res = await adminFetch<{ data: ReferralWithPromoter }>(`/api/admin/referrals/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify(input),
+  });
 
-  const { data, error } = await client
-    .from('referrals')
-    .update({
-      promoter_id: input.promoter_id,
-      business_name: input.business_name.trim(),
-      business_category: input.business_category.trim(),
-      client_phone: input.client_phone.trim(),
-      referral_description: input.referral_description.trim(),
-      commission_type: input.commission_type,
-      commission_percentage: input.commission_percentage,
-      commission_amount: input.commission_amount,
-      referral_date: input.referral_date,
-      payment_status: input.payment_status,
-    })
-    .eq('id', id)
-    .select(`
-      id,
-      referral_id,
-      promoter_id,
-      business_name,
-      business_category,
-      client_phone,
-      referral_description,
-      commission_type,
-      commission_percentage,
-      commission_amount,
-      referral_date,
-      payment_status,
-      created_at,
-      updated_at,
-      promoter:promoters (
-        id,
-        promoter_id,
-        full_name,
-        instagram_id,
-        phone,
-        location
-      )
-    `)
-    .single();
-
-  if (error || !data) {
-    throw new PortalServiceError(error?.message || 'Failed to update referral record.', error?.code);
-  }
-
-  const row = data as unknown as ReferralWithPromoter;
+  const row = res.data;
   return {
     ...row,
     commission_percentage: Number(row.commission_percentage),
@@ -331,14 +269,14 @@ export async function updateReferralPaymentStatus(
   id: string,
   paymentStatus: PaymentStatus
 ): Promise<void> {
-  const client = requireClient();
+  await adminFetch<{ ok: boolean }>(`/api/admin/referrals/${id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ payment_status: paymentStatus }),
+  });
+}
 
-  const { error } = await client
-    .from('referrals')
-    .update({ payment_status: paymentStatus })
-    .eq('id', id);
-
-  if (error) {
-    throw new PortalServiceError(error.message || 'Failed to update payment status.', error.code);
-  }
+export async function deleteReferral(id: string): Promise<void> {
+  await adminFetch<{ ok: boolean }>(`/api/admin/referrals/${id}`, {
+    method: 'DELETE',
+  });
 }

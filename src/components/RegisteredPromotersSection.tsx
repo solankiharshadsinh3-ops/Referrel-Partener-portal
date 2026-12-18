@@ -1,16 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowUpDown,
+  ArrowRight,
   Calendar,
   Check,
   Copy,
   Download,
-  Eye,
   FileSpreadsheet,
   Search,
-  X,
 } from 'lucide-react';
-import type { Promoter, ReferralWithPromoter } from '../types/portal';
+import { useLanguage } from '../i18n/LanguageContext';
+import type { PaymentStatus, Promoter, ReferralWithPromoter } from '../types/portal';
 import { exportPromotersCsv, exportPromotersExcel } from '../utils/export';
 import {
   formatCurrencyINR,
@@ -19,6 +18,7 @@ import {
   normalizePhoneDigits,
   toLocalIsoDateKey,
 } from '../utils/validation';
+import { PromoterProfileView } from './PromoterProfileView';
 
 interface RegisteredPromotersSectionProps {
   promoters: Promoter[];
@@ -26,7 +26,14 @@ interface RegisteredPromotersSectionProps {
   isLoading: boolean;
   selectedPromoter: Promoter | null;
   onSelectPromoter: (promoter: Promoter | null) => void;
+  onReferralCreated: (referral: ReferralWithPromoter) => void;
+  onReferralUpdated: (referral: ReferralWithPromoter) => void;
+  onStatusUpdated: (id: string, status: PaymentStatus) => void;
+  onReferralDeleted: (id: string) => void;
 }
+
+type ActivityFilter = 'all' | 'with-referrals' | 'pending-payouts' | 'no-referrals';
+type SortOption = 'newest' | 'oldest' | 'most-referrals' | 'highest-commission';
 
 export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProps> = ({
   promoters,
@@ -34,12 +41,43 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
   isLoading,
   selectedPromoter,
   onSelectPromoter,
+  onReferralCreated,
+  onReferralUpdated,
+  onStatusUpdated,
+  onReferralDeleted,
 }) => {
+  const { t } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
   const [joiningDateFilter, setJoiningDateFilter] = useState('');
-  const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
+  const [activityFilter, setActivityFilter] = useState<ActivityFilter>('all');
+  const [sortOrder, setSortOrder] = useState<SortOption>('newest');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
+
+  const promoterStatsMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { count: number; totalAmount: number; paidAmount: number; pendingAmount: number }
+    >();
+    for (const r of referrals) {
+      const prev = map.get(r.promoter_id) ?? {
+        count: 0,
+        totalAmount: 0,
+        paidAmount: 0,
+        pendingAmount: 0,
+      };
+      const amt = Number(r.commission_amount) || 0;
+      prev.count += 1;
+      prev.totalAmount += amt;
+      if (r.payment_status === 'Paid') {
+        prev.paidAmount += amt;
+      } else {
+        prev.pendingAmount += amt;
+      }
+      map.set(r.promoter_id, prev);
+    }
+    return map;
+  }, [referrals]);
 
   const filteredPromoters = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -51,24 +89,54 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
         if (joinedDateKey !== joiningDateFilter) return false;
       }
 
+      const stats = promoterStatsMap.get(p.id) ?? {
+        count: 0,
+        totalAmount: 0,
+        paidAmount: 0,
+        pendingAmount: 0,
+      };
+
+      if (activityFilter === 'with-referrals' && stats.count === 0) return false;
+      if (activityFilter === 'pending-payouts' && stats.pendingAmount <= 0) return false;
+      if (activityFilter === 'no-referrals' && stats.count > 0) return false;
+
       if (!q) return true;
       const matchesName = p.full_name.toLowerCase().includes(q);
       const matchesInstagram = p.instagram_id.toLowerCase().includes(q);
+      const matchesEmail = p.email.toLowerCase().includes(q);
+      const matchesLocation = p.location.toLowerCase().includes(q);
       const matchesPhone =
         p.phone.toLowerCase().includes(q) ||
         (qDigits.length > 0 && normalizePhoneDigits(p.phone).includes(qDigits));
       const matchesId = p.promoter_id.toLowerCase().includes(q);
-      return matchesName || matchesInstagram || matchesPhone || matchesId;
+      return (
+        matchesName ||
+        matchesInstagram ||
+        matchesEmail ||
+        matchesLocation ||
+        matchesPhone ||
+        matchesId
+      );
     });
 
     return [...list].sort((a, b) => {
+      if (sortOrder === 'most-referrals') {
+        const countA = promoterStatsMap.get(a.id)?.count ?? 0;
+        const countB = promoterStatsMap.get(b.id)?.count ?? 0;
+        if (countB !== countA) return countB - countA;
+      } else if (sortOrder === 'highest-commission') {
+        const amtA = promoterStatsMap.get(a.id)?.totalAmount ?? 0;
+        const amtB = promoterStatsMap.get(b.id)?.totalAmount ?? 0;
+        if (amtB !== amtA) return amtB - amtA;
+      }
       const timeA = new Date(a.joined_at).getTime();
       const timeB = new Date(b.joined_at).getTime();
-      return sortOrder === 'newest' ? timeB - timeA : timeA - timeB;
+      return sortOrder === 'oldest' ? timeA - timeB : timeB - timeA;
     });
-  }, [promoters, searchQuery, joiningDateFilter, sortOrder]);
+  }, [promoters, promoterStatsMap, searchQuery, joiningDateFilter, activityFilter, sortOrder]);
 
-  const handleCopyPhone = async (id: string, phone: string) => {
+  const handleCopyPhone = async (e: React.MouseEvent, id: string, phone: string) => {
+    e.stopPropagation();
     try {
       await navigator.clipboard.writeText(phone);
       setCopiedId(id);
@@ -76,7 +144,6 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
         setCopiedId((prev) => (prev === id ? null : prev));
       }, 1800);
     } catch {
-      // Fallback for restricted clipboard contexts
       const textarea = document.createElement('textarea');
       textarea.value = phone;
       textarea.style.position = 'fixed';
@@ -102,22 +169,30 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
     }
   };
 
-  const selectedPromoterReferrals = useMemo(() => {
-    if (!selectedPromoter) return [];
-    return referrals.filter((r) => r.promoter_id === selectedPromoter.id);
-  }, [selectedPromoter, referrals]);
+  // Dedicated Promoter Profile & Referral Management Workspace
+  if (selectedPromoter) {
+    return (
+      <PromoterProfileView
+        promoter={selectedPromoter}
+        referrals={referrals}
+        onBack={() => onSelectPromoter(null)}
+        onReferralCreated={onReferralCreated}
+        onReferralUpdated={onReferralUpdated}
+        onStatusUpdated={onStatusUpdated}
+        onReferralDeleted={onReferralDeleted}
+      />
+    );
+  }
 
   return (
-    <div className="space-y-6">
+    <div className="animate-fade-up space-y-6">
       {/* Header & Exports */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h2 className="font-display text-2xl font-bold tracking-tight text-[#0B1426]">
-            Registered Promoters
+            {t.registeredPromotersHeading}
           </h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Search, filter, inspect, and export verified DigWeb Expert Referral Partners.
-          </p>
+          <p className="mt-1 text-sm text-slate-600">{t.registeredPromotersSubtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -128,7 +203,7 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
             className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Export CSV</span>
+            <span>{t.exportCsv}</span>
           </button>
 
           <button
@@ -138,27 +213,27 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
             className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#0B1426] px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#13203B] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <FileSpreadsheet className="h-3.5 w-3.5 text-[#DFC073]" />
-            <span>{isExportingExcel ? 'Exporting...' : 'Export Excel'}</span>
+            <span>{isExportingExcel ? 'Exporting...' : t.exportExcel}</span>
           </button>
         </div>
       </div>
 
-      {/* Filters Toolbar */}
+      {/* Search & Filters Toolbar */}
       <div className="rounded-xl border border-slate-200 bg-white p-4">
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
-          <div className="relative md:col-span-6">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12">
+          <div className="relative sm:col-span-2 lg:col-span-4">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by full name, mobile number, or Instagram ID..."
+              placeholder="Search name, Instagram ID, email, phone, location..."
               aria-label="Search promoters"
               className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white pl-10 pr-3.5 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0B1426] focus:outline-none focus:ring-2 focus:ring-[#0B1426]/15"
             />
           </div>
 
-          <div className="relative md:col-span-3">
+          <div className="relative lg:col-span-3">
             <Calendar className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="date"
@@ -169,30 +244,32 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
             />
           </div>
 
-          <div className="flex items-center gap-2 md:col-span-3">
-            <button
-              type="button"
-              onClick={() =>
-                setSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))
-              }
-              className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap"
+          <div className="lg:col-span-3">
+            <select
+              value={activityFilter}
+              onChange={(e) => setActivityFilter(e.target.value as ActivityFilter)}
+              aria-label="Filter by referral activity"
+              className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0B1426] focus:outline-none focus:ring-2 focus:ring-[#0B1426]/15"
             >
-              <ArrowUpDown className="h-3.5 w-3.5 text-slate-500" />
-              <span>{sortOrder === 'newest' ? 'Newest First' : 'Oldest First'}</span>
-            </button>
+              <option value="all">All Promoters</option>
+              <option value="with-referrals">With Referrals</option>
+              <option value="pending-payouts">Pending Commission Due</option>
+              <option value="no-referrals">No Referrals Yet</option>
+            </select>
+          </div>
 
-            {(searchQuery || joiningDateFilter) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  setJoiningDateFilter('');
-                }}
-                className="inline-flex min-h-[42px] items-center justify-center rounded-lg border border-slate-300 px-3 text-xs font-medium text-slate-600 hover:bg-slate-50 whitespace-nowrap shrink-0"
-              >
-                Reset
-              </button>
-            )}
+          <div className="lg:col-span-2">
+            <select
+              value={sortOrder}
+              onChange={(e) => setSortOrder(e.target.value as SortOption)}
+              aria-label="Sort promoters"
+              className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-[#0B1426] focus:outline-none focus:ring-2 focus:ring-[#0B1426]/15"
+            >
+              <option value="newest">Newest First</option>
+              <option value="oldest">Oldest First</option>
+              <option value="most-referrals">Most Referrals</option>
+              <option value="highest-commission">Highest Commission</option>
+            </select>
           </div>
         </div>
 
@@ -201,8 +278,18 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
             Showing {filteredPromoters.length} of {promoters.length} registered{' '}
             {promoters.length === 1 ? 'promoter' : 'promoters'}
           </span>
-          {joiningDateFilter && (
-            <span>Filtered by date: {formatDateOnly(joiningDateFilter)}</span>
+          {(searchQuery || joiningDateFilter || activityFilter !== 'all') && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                setJoiningDateFilter('');
+                setActivityFilter('all');
+              }}
+              className="font-semibold text-[#0B1426] hover:text-[#A88232]"
+            >
+              Clear Filters
+            </button>
           )}
         </div>
       </div>
@@ -224,7 +311,7 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
           <p className="mt-1 text-sm text-slate-500">
             {promoters.length === 0
               ? 'Registrations submitted through the public portal will appear here automatically.'
-              : 'Try adjusting your search query or joining date filter.'}
+              : 'Try adjusting your search query or filters.'}
           </p>
         </div>
       ) : (
@@ -236,66 +323,96 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50/90 text-xs font-semibold text-slate-600">
                     <th className="px-4 py-3.5 whitespace-nowrap">Promoter ID</th>
-                    <th className="px-4 py-3.5 whitespace-nowrap">Full Name</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Promoter Name</th>
                     <th className="px-4 py-3.5 whitespace-nowrap">Instagram ID</th>
                     <th className="px-4 py-3.5 whitespace-nowrap">Email Address</th>
                     <th className="px-4 py-3.5 whitespace-nowrap">Mobile Number</th>
                     <th className="px-4 py-3.5 whitespace-nowrap">Location</th>
-                    <th className="px-4 py-3.5 whitespace-nowrap">Joining Date</th>
-                    <th className="px-4 py-3.5 whitespace-nowrap">Joining Time</th>
-                    <th className="px-4 py-3.5 text-right whitespace-nowrap">Actions</th>
+                    <th className="px-4 py-3.5 whitespace-nowrap">Joining Date &amp; Time</th>
+                    <th className="px-4 py-3.5 text-right whitespace-nowrap">Referrals</th>
+                    <th className="px-4 py-3.5 text-right whitespace-nowrap">Commission</th>
+                    <th className="px-4 py-3.5 text-right whitespace-nowrap">Profile</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredPromoters.map((p) => (
-                    <tr key={p.id} className="transition-colors hover:bg-slate-50/80">
-                      <td className="px-4 py-3 font-mono text-xs font-semibold text-[#0B1426] whitespace-nowrap">
-                        {p.promoter_id}
-                      </td>
-                      <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                        {p.full_name}
-                      </td>
-                      <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
-                        {p.instagram_id}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{p.email}</td>
-                      <td className="px-4 py-3 whitespace-nowrap">
-                        <div className="flex items-center gap-2 font-mono text-xs text-slate-800 tabular-nums">
-                          <span>{p.phone}</span>
+                  {filteredPromoters.map((p) => {
+                    const stats = promoterStatsMap.get(p.id) ?? {
+                      count: 0,
+                      totalAmount: 0,
+                      paidAmount: 0,
+                      pendingAmount: 0,
+                    };
+                    return (
+                      <tr
+                        key={p.id}
+                        onClick={() => onSelectPromoter(p)}
+                        className="cursor-pointer transition-colors hover:bg-slate-50"
+                      >
+                        <td className="px-4 py-3 font-mono text-xs font-semibold text-[#0B1426] whitespace-nowrap">
+                          {p.promoter_id}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <div className="font-semibold text-slate-900">{p.full_name}</div>
+                          {p.gender && (
+                            <div className="text-xs text-slate-500">{p.gender}</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-slate-700 whitespace-nowrap">
+                          {p.instagram_id}
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{p.email}</td>
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          <div className="flex items-center gap-2 font-mono text-xs text-slate-800 tabular-nums">
+                            <span>{p.phone}</span>
+                            <button
+                              type="button"
+                              onClick={(e) => handleCopyPhone(e, p.id, p.phone)}
+                              title="Copy mobile number"
+                              aria-label={`Copy phone number for ${p.full_name}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-500 transition-colors hover:border-slate-300 hover:text-[#0B1426]"
+                            >
+                              {copiedId === p.id ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{p.location}</td>
+                        <td className="px-4 py-3 text-xs text-slate-700 tabular-nums whitespace-nowrap">
+                          <div>{formatDateOnly(p.joined_at)}</div>
+                          <div className="text-slate-500">{formatTimeOnly(p.joined_at)}</div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-semibold text-[#0B1426] tabular-nums whitespace-nowrap">
+                          {stats.count}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">
+                          <div className="font-semibold text-[#0B1426]">
+                            {formatCurrencyINR(stats.totalAmount)}
+                          </div>
+                          {stats.pendingAmount > 0 && (
+                            <div className="text-[11px] font-medium text-amber-700">
+                              {formatCurrencyINR(stats.pendingAmount)} pending
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() => handleCopyPhone(p.id, p.phone)}
-                            title="Copy mobile number"
-                            aria-label={`Copy phone number for ${p.full_name}`}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded border border-slate-200 bg-white text-slate-500 transition-colors hover:border-slate-300 hover:text-[#0B1426]"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectPromoter(p);
+                            }}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#0B1426] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#13203B]"
                           >
-                            {copiedId === p.id ? (
-                              <Check className="h-3.5 w-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5" />
-                            )}
+                            <span>Manage</span>
+                            <ArrowRight className="h-3.5 w-3.5 text-[#DFC073]" />
                           </button>
-                        </div>
-                      </td>
-                      <td className="px-4 py-3 text-slate-600 whitespace-nowrap">{p.location}</td>
-                      <td className="px-4 py-3 text-slate-700 tabular-nums whitespace-nowrap">
-                        {formatDateOnly(p.joined_at)}
-                      </td>
-                      <td className="px-4 py-3 text-slate-500 tabular-nums whitespace-nowrap">
-                        {formatTimeOnly(p.joined_at)}
-                      </td>
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onSelectPromoter(p)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>Details</span>
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -303,214 +420,95 @@ export const RegisteredPromotersSection: React.FC<RegisteredPromotersSectionProp
 
           {/* Mobile & Tablet Card Layout */}
           <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2 lg:hidden">
-            {filteredPromoters.map((p) => (
-              <div
-                key={p.id}
-                className="rounded-xl border border-slate-200 bg-white p-4 space-y-3"
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="font-mono text-xs font-semibold text-[#A88232]">
-                      {p.promoter_id}
-                    </p>
-                    <h3 className="mt-0.5 truncate font-display text-base font-bold text-[#0B1426]">
-                      {p.full_name}
-                    </h3>
-                    <p className="text-xs text-slate-600">{p.instagram_id}</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectPromoter(p)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0"
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    <span>Details</span>
-                  </button>
-                </div>
-
-                <div className="space-y-1.5 border-t border-slate-100 pt-3 text-xs text-slate-600">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-400">Mobile</span>
-                    <div className="flex items-center gap-2 font-mono text-slate-800 tabular-nums">
-                      <span>{p.phone}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyPhone(p.id, p.phone)}
-                        className="inline-flex h-7 items-center gap-1 rounded border border-slate-200 px-2 text-[11px] font-sans font-medium text-slate-600 hover:bg-slate-50"
-                      >
-                        {copiedId === p.id ? (
-                          <>
-                            <Check className="h-3 w-3 text-emerald-600" />
-                            <span className="text-emerald-700">Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3 w-3" />
-                            <span>Copy</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-400">Email</span>
-                    <span className="truncate text-slate-800">{p.email}</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-400">Location</span>
-                    <span className="text-slate-800">{p.location}</span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 tabular-nums">
-                    <span className="text-slate-400">Joined</span>
-                    <span className="text-slate-700">
-                      {formatDateOnly(p.joined_at)} · {formatTimeOnly(p.joined_at)}
-                    </span>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-
-      {/* Promoter Details Modal */}
-      {selectedPromoter && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#060B16]/70 p-4 backdrop-blur-sm"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="promoter-detail-title"
-        >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
-            <div className="flex items-start justify-between gap-4 border-b border-slate-100 bg-[#0B1426] px-6 py-5 text-white">
-              <div>
-                <p className="font-mono text-xs font-medium text-[#DFC073]">
-                  {selectedPromoter.promoter_id}
-                </p>
-                <h3
-                  id="promoter-detail-title"
-                  className="mt-1 font-display text-xl font-bold text-white"
+            {filteredPromoters.map((p) => {
+              const stats = promoterStatsMap.get(p.id) ?? {
+                count: 0,
+                totalAmount: 0,
+                paidAmount: 0,
+                pendingAmount: 0,
+              };
+              return (
+                <div
+                  key={p.id}
+                  onClick={() => onSelectPromoter(p)}
+                  className="cursor-pointer rounded-xl border border-slate-200 bg-white p-4 space-y-3 transition-colors hover:border-slate-300"
                 >
-                  {selectedPromoter.full_name}
-                </h3>
-                <p className="mt-0.5 text-xs text-slate-300">
-                  {selectedPromoter.instagram_id} · {selectedPromoter.location}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onSelectPromoter(null)}
-                aria-label="Close promoter details"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="space-y-6 p-6">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
-                  <p className="text-xs text-slate-500">Email Address</p>
-                  <p className="mt-1 text-sm font-medium text-slate-900 break-all">
-                    {selectedPromoter.email}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
-                  <p className="text-xs text-slate-500">Mobile Number</p>
-                  <div className="mt-1 flex items-center justify-between gap-2">
-                    <p className="font-mono text-sm font-medium text-slate-900 tabular-nums">
-                      {selectedPromoter.phone}
-                    </p>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="font-mono text-xs font-semibold text-[#A88232]">
+                        {p.promoter_id}
+                      </p>
+                      <h3 className="mt-0.5 truncate font-display text-base font-bold text-[#0B1426]">
+                        {p.full_name}
+                      </h3>
+                      <p className="text-xs text-slate-600">
+                        {p.instagram_id}
+                        {p.gender ? ` · ${p.gender}` : ''}
+                      </p>
+                    </div>
                     <button
                       type="button"
-                      onClick={() =>
-                        handleCopyPhone(selectedPromoter.id, selectedPromoter.phone)
-                      }
-                      className="inline-flex items-center gap-1 rounded border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectPromoter(p);
+                      }}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0B1426] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#13203B] shrink-0"
                     >
-                      {copiedId === selectedPromoter.id ? (
-                        <>
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3.5 w-3.5" />
-                          <span>Copy</span>
-                        </>
-                      )}
+                      <span>Manage</span>
+                      <ArrowRight className="h-3.5 w-3.5 text-[#DFC073]" />
                     </button>
                   </div>
-                </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
-                  <p className="text-xs text-slate-500">Joining Date &amp; Time</p>
-                  <p className="mt-1 text-sm font-medium text-slate-900 tabular-nums">
-                    {formatDateOnly(selectedPromoter.joined_at)} at{' '}
-                    {formatTimeOnly(selectedPromoter.joined_at)}
-                  </p>
-                </div>
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
-                  <p className="text-xs text-slate-500">Partnership Consent</p>
-                  <p className="mt-1 text-sm font-medium text-emerald-700">
-                    {selectedPromoter.consent_accepted ? 'Confirmed & Recorded' : 'Pending'}
-                  </p>
-                </div>
-              </div>
 
-              <div>
-                <h4 className="font-display text-sm font-semibold text-[#0B1426]">
-                  Linked Referrals ({selectedPromoterReferrals.length})
-                </h4>
-                {selectedPromoterReferrals.length === 0 ? (
-                  <p className="mt-2 text-xs text-slate-500">
-                    No referral records have been logged for this promoter yet.
-                  </p>
-                ) : (
-                  <div className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200">
-                    {selectedPromoterReferrals.map((refItem) => (
-                      <div
-                        key={refItem.id}
-                        className="flex items-center justify-between gap-3 px-4 py-3 text-xs"
-                      >
-                        <div>
-                          <p className="font-semibold text-slate-900">{refItem.business_name}</p>
-                          <p className="text-slate-500">
-                            {refItem.referral_id} · {refItem.commission_type} (
-                            {refItem.commission_percentage}%)
-                          </p>
-                        </div>
-                        <div className="text-right tabular-nums">
-                          <p className="font-semibold text-[#0B1426]">
-                            {formatCurrencyINR(refItem.commission_amount)}
-                          </p>
-                          <p
-                            className={
-                              refItem.payment_status === 'Paid'
-                                ? 'font-medium text-emerald-700'
-                                : 'font-medium text-amber-700'
-                            }
-                          >
-                            {refItem.payment_status}
-                          </p>
-                        </div>
+                  <div className="space-y-1.5 border-t border-slate-100 pt-3 text-xs text-slate-600">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Mobile</span>
+                      <div className="flex items-center gap-2 font-mono text-slate-800 tabular-nums">
+                        <span>{p.phone}</span>
+                        <button
+                          type="button"
+                          onClick={(e) => handleCopyPhone(e, p.id, p.phone)}
+                          className="inline-flex h-7 items-center gap-1 rounded border border-slate-200 px-2 text-[11px] font-sans font-medium text-slate-600 hover:bg-slate-50"
+                        >
+                          {copiedId === p.id ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-600" />
+                              <span className="text-emerald-700">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
                       </div>
-                    ))}
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Email</span>
+                      <span className="truncate text-slate-800">{p.email}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400">Location</span>
+                      <span className="text-slate-800">{p.location}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 tabular-nums">
+                      <span className="text-slate-400">Joined</span>
+                      <span className="text-slate-700">
+                        {formatDateOnly(p.joined_at)} · {formatTimeOnly(p.joined_at)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2 tabular-nums">
+                      <span className="text-slate-400">Referrals / Commission</span>
+                      <span className="font-semibold text-[#0B1426]">
+                        {stats.count} · {formatCurrencyINR(stats.totalAmount)}
+                      </span>
+                    </div>
                   </div>
-                )}
-              </div>
-
-              <div className="flex justify-end border-t border-slate-100 pt-4">
-                <button
-                  type="button"
-                  onClick={() => onSelectPromoter(null)}
-                  className="inline-flex min-h-[40px] items-center justify-center rounded-lg bg-[#0B1426] px-5 py-2 text-sm font-semibold text-white hover:bg-[#13203B]"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
+                </div>
+              );
+            })}
           </div>
-        </div>
+        </>
       )}
     </div>
   );

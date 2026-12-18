@@ -1,8 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
   Check,
+  ChevronDown,
   Instagram,
   Loader2,
   Mail,
@@ -21,8 +22,11 @@ import {
   isValidInstagramId,
   isValidMobileNumber,
   normalizeEmail,
+  normalizeInstagramHandle,
   normalizePhoneDigits,
 } from '../utils/validation';
+import { LanguageSwitcher, useLanguage } from '../i18n/LanguageContext';
+import type { PromoterGender } from '../types/portal';
 import { CongratulationsModal } from './CongratulationsModal';
 
 interface PublicPortalProps {
@@ -31,6 +35,7 @@ interface PublicPortalProps {
 
 interface FormState {
   full_name: string;
+  gender: '' | PromoterGender;
   instagram_id: string;
   email: string;
   phone: string;
@@ -40,6 +45,7 @@ interface FormState {
 
 interface FormErrors {
   full_name?: string;
+  gender?: string;
   instagram_id?: string;
   email?: string;
   phone?: string;
@@ -50,6 +56,7 @@ interface FormErrors {
 
 const INITIAL_FORM: FormState = {
   full_name: '',
+  gender: '',
   instagram_id: '',
   email: '',
   phone: '',
@@ -58,13 +65,48 @@ const INITIAL_FORM: FormState = {
 };
 
 export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }) => {
+  const { t } = useLanguage();
   const [form, setForm] = useState<FormState>(INITIAL_FORM);
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showCongrats, setShowCongrats] = useState(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [scrollProgress, setScrollProgress] = useState(0);
+  const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const lastSubmittedFingerprintRef = useRef<string | null>(null);
   const formSectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const onScroll = () => {
+      const doc = document.documentElement;
+      const total = doc.scrollHeight - window.innerHeight;
+      if (total <= 0) {
+        setScrollProgress(0);
+        return;
+      }
+      setScrollProgress(Math.min(1, Math.max(0, window.scrollY / total)));
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const fieldChecks = useMemo(
+    () => ({
+      full_name: form.full_name.trim().length >= 2,
+      gender: form.gender === 'Male' || form.gender === 'Female',
+      instagram_id: isValidInstagramId(form.instagram_id),
+      phone: isValidMobileNumber(form.phone),
+      email: isValidEmail(form.email),
+      location: form.location.trim().length >= 3,
+    }),
+    [form]
+  );
+
+  const completedFieldCount = useMemo(
+    () => Object.values(fieldChecks).filter(Boolean).length,
+    [fieldChecks]
+  );
 
   const scrollToRegistration = () => {
     formSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -74,29 +116,31 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
     const nextErrors: FormErrors = {};
 
     if (form.full_name.trim().length < 2) {
-      nextErrors.full_name = 'Please enter your full name (at least 2 characters).';
+      nextErrors.full_name = t.errFullName;
+    }
+
+    if (form.gender !== 'Male' && form.gender !== 'Female') {
+      nextErrors.gender = t.errGender;
     }
 
     if (!isValidInstagramId(form.instagram_id)) {
-      nextErrors.instagram_id =
-        'Enter a valid Instagram handle (2–30 characters: letters, numbers, periods, or underscores).';
+      nextErrors.instagram_id = t.errInstagram;
     }
 
     if (!isValidEmail(form.email)) {
-      nextErrors.email = 'Please enter a valid email address (e.g., name@domain.com).';
+      nextErrors.email = t.errEmail;
     }
 
     if (!isValidMobileNumber(form.phone)) {
-      nextErrors.phone = 'Please enter a valid 10 to 15 digit mobile number.';
+      nextErrors.phone = t.errPhone;
     }
 
     if (form.location.trim().length < 3) {
-      nextErrors.location = 'Please enter your city and state (e.g., Ahmedabad, Gujarat).';
+      nextErrors.location = t.errLocation;
     }
 
     if (!form.consent_accepted) {
-      nextErrors.consent_accepted =
-        'Please accept the consent agreement to complete your partner registration.';
+      nextErrors.consent_accepted = t.errConsent;
     }
 
     return nextErrors;
@@ -122,7 +166,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
     const fingerprint = `${normalizeEmail(form.email)}::${normalizePhoneDigits(form.phone)}`;
     if (lastSubmittedFingerprintRef.current === fingerprint) {
       setErrors({
-        general: 'Your registration with this email and mobile number has already been submitted.',
+        general: t.errDuplicateSession,
       });
       return;
     }
@@ -131,7 +175,10 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
     setErrors({});
 
     try {
-      await registerPromoter(form);
+      await registerPromoter({
+        ...form,
+        gender: form.gender as PromoterGender,
+      });
       lastSubmittedFingerprintRef.current = fingerprint;
       setForm(INITIAL_FORM);
       setShowCongrats(true);
@@ -146,7 +193,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
         }
       } else {
         setErrors({
-          general: 'Unable to submit registration at the moment. Please try again shortly.',
+          general: t.errGenericSubmit,
         });
       }
     } finally {
@@ -156,6 +203,13 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
+      {/* Hairline Reading Progress Bar */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed left-0 right-0 top-0 z-50 h-0.5 origin-left bg-[#C9A24A]"
+        style={{ transform: `scaleX(${scrollProgress})` }}
+      />
+
       {/* 3-Zone Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-8 px-4 py-3.5 sm:px-6 lg:px-8">
@@ -174,25 +228,25 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
               href="#program"
               className="hover:text-[#0B1426] transition-colors whitespace-nowrap shrink-0"
             >
-              Program
+              {t.navProgram}
             </a>
             <a
               href="#how-it-works"
               className="hover:text-[#0B1426] transition-colors whitespace-nowrap shrink-0"
             >
-              How It Works
+              {t.navHowItWorks}
             </a>
             <a
               href="#partners"
               className="hover:text-[#0B1426] transition-colors whitespace-nowrap shrink-0"
             >
-              Who Can Join
+              {t.navWhoCanJoin}
             </a>
             <a
               href="#register"
               className="hover:text-[#0B1426] transition-colors whitespace-nowrap shrink-0"
             >
-              Registration
+              {t.navRegistration}
             </a>
           </nav>
 
@@ -202,7 +256,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
               onClick={scrollToRegistration}
               className="inline-flex min-h-[40px] items-center justify-center rounded-lg bg-[#0B1426] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#13203B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C9A24A] whitespace-nowrap shrink-0 sm:px-5 sm:text-sm"
             >
-              Become a Referral Partner
+              {t.becomePartnerCta}
             </button>
           </div>
         </div>
@@ -216,39 +270,40 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
         >
           <div className="mx-auto grid max-w-6xl grid-cols-1 items-stretch gap-10 px-4 py-14 sm:px-6 sm:py-20 lg:grid-cols-12 lg:gap-12 lg:px-8 lg:py-24">
             <div className="flex flex-col justify-center lg:col-span-6">
-              <p className="text-xs font-semibold tracking-wider text-[#DFC073]">
-                DigWeb Expert Partner Program
-              </p>
-              <h1 className="mt-4 font-display text-[clamp(2.25rem,4vw,3.4rem)] font-bold leading-[1.1] tracking-tight text-white [text-wrap:balance]">
-                Partner with DigWeb Expert and Turn Your Network into Recurring Value
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs font-semibold tracking-wider text-[#DFC073]">
+                  {t.heroKicker}
+                </p>
+                <LanguageSwitcher variant="dark" />
+              </div>
+              <h1 className="font-display text-[clamp(2.15rem,3.8vw,3.3rem)] font-extrabold leading-[1.15] tracking-[-0.02em] text-white [text-wrap:balance]">
+                {t.heroTitle}
               </h1>
               <p className="mt-5 max-w-xl text-base leading-relaxed text-slate-300 sm:text-[17px]">
-                Built for Instagram promoters, creators, social media influencers, and business
-                connectors. Introduce businesses seeking high-converting websites and digital growth,
-                and earn structured referral commissions managed directly by our leadership team.
+                {t.heroSubtitle}
               </p>
 
               <div className="mt-8 flex flex-wrap items-center gap-4">
                 <button
                   type="button"
                   onClick={scrollToRegistration}
-                  className="inline-flex min-h-[48px] items-center gap-2.5 rounded-lg bg-[#C9A24A] px-6 py-3 text-sm font-semibold text-[#080F1E] transition-colors hover:bg-[#DFC073] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#DFC073] whitespace-nowrap shrink-0"
+                  className="btn-gold-shine inline-flex min-h-[48px] items-center gap-2.5 rounded-lg bg-[#C9A24A] px-6 py-3 text-sm font-semibold text-[#080F1E] transition-colors hover:bg-[#DFC073] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#DFC073] whitespace-nowrap shrink-0"
                 >
-                  <span>Become a Referral Partner</span>
+                  <span>{t.becomePartnerCta}</span>
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
 
               <div className="mt-8 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-white/10 pt-6 text-xs text-slate-300">
-                <span>Direct Founder Oversight</span>
+                <span>{t.heroTrust1}</span>
                 <span aria-hidden="true" className="text-[#C9A24A]">
                   ·
                 </span>
-                <span>Verified Partner ID</span>
+                <span>{t.heroTrust2}</span>
                 <span aria-hidden="true" className="text-[#C9A24A]">
                   ·
                 </span>
-                <span>Normal &amp; Special Offer Commissions</span>
+                <span>{t.heroTrust3}</span>
               </div>
             </div>
 
@@ -266,16 +321,14 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                   <div className="flex h-full min-h-[280px] flex-col justify-between bg-gradient-to-br from-[#0B1426] via-[#13203B] to-[#080F1E] p-8">
                     <div className="text-xs font-medium text-[#DFC073]">DigWeb Expert</div>
                     <div className="font-display text-2xl font-bold text-white">
-                      Official Referral Partner Network
+                      {t.heroMediaTitle}
                     </div>
                   </div>
                 )}
                 <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#080F1E]/85 via-[#080F1E]/20 to-transparent" />
                 <div className="absolute bottom-5 left-5 right-5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
-                  <span className="font-medium text-white">
-                    DigWeb Expert Partner Community
-                  </span>
-                  <span className="text-[#DFC073]">Open Registration</span>
+                  <span className="font-medium text-white">{t.heroMediaTitle}</span>
+                  <span className="text-[#DFC073]">{t.heroMediaTag}</span>
                 </div>
               </div>
             </div>
@@ -287,51 +340,42 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
           <div className="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
             <div className="max-w-2xl">
               <p className="text-xs font-semibold tracking-wider text-[#A88232]">
-                Partnership Workflow
+                {t.workflowKicker}
               </p>
-              <h2 className="mt-2 font-display text-2xl font-bold tracking-tight text-[#0B1426] sm:text-3xl [text-wrap:balance]">
-                A straightforward structure designed for creators and connectors
+              <h2 className="mt-2 font-display text-2xl font-extrabold tracking-[-0.015em] text-[#0B1426] sm:text-3xl [text-wrap:balance]">
+                {t.workflowTitle}
               </h2>
             </div>
 
             <div className="mt-10 grid grid-cols-1 gap-8 md:grid-cols-3">
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-6">
+              <div className="card-interactive rounded-xl border border-slate-200 bg-slate-50/70 p-6 hover:border-[#C9A24A]/60 hover:bg-white">
                 <p className="font-display text-sm font-semibold text-[#A88232]">
-                  01. Register Your Profile
+                  {t.step1Label}
                 </p>
                 <h3 className="mt-3 font-display text-lg font-semibold text-[#0B1426]">
-                  Official Partner Onboarding
+                  {t.step1Title}
                 </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                  Submit your contact details and Instagram handle once. Your partner record and
-                  joining timestamp are securely logged in our official registry.
-                </p>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">{t.step1Desc}</p>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-6">
+              <div className="card-interactive rounded-xl border border-slate-200 bg-slate-50/70 p-6 hover:border-[#C9A24A]/60 hover:bg-white">
                 <p className="font-display text-sm font-semibold text-[#A88232]">
-                  02. Connect Business Leads
+                  {t.step2Label}
                 </p>
                 <h3 className="mt-3 font-display text-lg font-semibold text-[#0B1426]">
-                  Share Trusted Introductions
+                  {t.step2Title}
                 </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                  Whenever brands, local businesses, or founders in your network need web
-                  development or digital presence, connect them directly with DigWeb Expert.
-                </p>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">{t.step2Desc}</p>
               </div>
 
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-6">
+              <div className="card-interactive rounded-xl border border-slate-200 bg-slate-50/70 p-6 hover:border-[#C9A24A]/60 hover:bg-white">
                 <p className="font-display text-sm font-semibold text-[#A88232]">
-                  03. Direct Commission Payouts
+                  {t.step3Label}
                 </p>
                 <h3 className="mt-3 font-display text-lg font-semibold text-[#0B1426]">
-                  Transparent Partner Settlement
+                  {t.step3Title}
                 </h3>
-                <p className="mt-2 text-sm leading-relaxed text-slate-600">
-                  Each closed referral is verified and recorded by the DigWeb Expert Founder under
-                  Normal or Special Offer commission terms with clear payout tracking.
-                </p>
+                <p className="mt-2 text-sm leading-relaxed text-slate-600">{t.step3Desc}</p>
               </div>
             </div>
           </div>
@@ -348,53 +392,71 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
               {/* Left context column */}
               <div id="partners" className="lg:col-span-5">
                 <p className="text-xs font-semibold tracking-wider text-[#A88232]">
-                  Partner Registration
+                  {t.regKicker}
                 </p>
-                <h2 className="mt-2 font-display text-3xl font-bold tracking-tight text-[#0B1426] [text-wrap:balance]">
-                  Become a Referral Partner
+                <h2 className="mt-2 font-display text-3xl font-extrabold tracking-[-0.015em] text-[#0B1426] [text-wrap:balance]">
+                  {t.regTitle}
                 </h2>
-                <p className="mt-4 text-base leading-relaxed text-slate-600">
-                  Complete the registration form to join the DigWeb Expert Referral Partner
-                  community. No technical background is required—just authentic reach and trusted
-                  business relationships.
-                </p>
+                <p className="mt-4 text-base leading-relaxed text-slate-600">{t.regSubtitle}</p>
 
                 <div className="mt-8 space-y-5 border-t border-slate-200 pt-7">
                   <div>
                     <h3 className="font-display text-sm font-semibold text-[#0B1426]">
-                      Instagram Promoters &amp; Influencers
+                      {t.role1Title}
                     </h3>
-                    <p className="mt-1 text-sm text-slate-600">
-                      Monetize your audience trust by connecting founders and business owners from
-                      your community.
-                    </p>
+                    <p className="mt-1 text-sm text-slate-600">{t.role1Desc}</p>
                   </div>
                   <div>
                     <h3 className="font-display text-sm font-semibold text-[#0B1426]">
-                      Social Media &amp; Page Administrators
+                      {t.role2Title}
                     </h3>
-                    <p className="mt-1 text-sm text-slate-600">
-                      Turn inbound business inquiries and promotional partnerships into structured
-                      referral commissions.
-                    </p>
+                    <p className="mt-1 text-sm text-slate-600">{t.role2Desc}</p>
                   </div>
                   <div>
                     <h3 className="font-display text-sm font-semibold text-[#0B1426]">
-                      Business Consultants &amp; Connectors
+                      {t.role3Title}
                     </h3>
-                    <p className="mt-1 text-sm text-slate-600">
-                      Recommend DigWeb Expert to clients seeking dependable websites, storefronts,
-                      and digital presence.
-                    </p>
+                    <p className="mt-1 text-sm text-slate-600">{t.role3Desc}</p>
                   </div>
                 </div>
 
                 <div className="mt-8 flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 text-xs leading-relaxed text-slate-600">
                   <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#A88232]" />
-                  <span>
-                    Your registration details are stored privately and used solely by DigWeb Expert
-                    for official partner onboarding and referral coordination.
-                  </span>
+                  <span>{t.privacyNote}</span>
+                </div>
+
+                {/* Partner FAQ Accordion */}
+                <div className="mt-8 border-t border-slate-200 pt-7">
+                  <p className="text-xs font-semibold tracking-wider text-[#A88232]">
+                    {t.faqKicker}
+                  </p>
+                  <div className="mt-3 divide-y divide-slate-200 border-y border-slate-200">
+                    {t.faqs.map((item, idx) => {
+                      const isOpen = openFaqIndex === idx;
+                      return (
+                        <div key={item.q}>
+                          <button
+                            type="button"
+                            aria-expanded={isOpen}
+                            onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
+                            className="flex w-full items-center justify-between gap-3 py-3.5 text-left text-sm font-semibold text-[#0B1426] transition-colors hover:text-[#A88232]"
+                          >
+                            <span>{item.q}</span>
+                            <ChevronDown
+                              className={`h-4 w-4 shrink-0 text-slate-400 transition-transform duration-200 ${
+                                isOpen ? 'rotate-180 text-[#A88232]' : ''
+                              }`}
+                            />
+                          </button>
+                          {isOpen && (
+                            <p className="pb-3.5 text-xs leading-relaxed text-slate-600">
+                              {item.a}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -402,12 +464,24 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
               <div className="lg:col-span-7">
                 <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8 lg:p-10">
                   <div className="border-b border-slate-100 pb-5">
-                    <h3 className="font-display text-xl font-bold text-[#0B1426]">
-                      Partner Application Details
-                    </h3>
-                    <p className="mt-1 text-sm text-slate-500">
-                      All fields are required. Your joining date and time are recorded automatically.
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-display text-xl font-extrabold tracking-[-0.01em] text-[#0B1426]">
+                        {t.formTitle}
+                      </h3>
+                      <LanguageSwitcher variant="light" />
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-sm text-slate-500">{t.formSubtitle}</p>
+                      <span className="text-xs font-medium text-slate-500 tabular-nums">
+                        {t.detailsReadyTemplate.replace('{{count}}', String(completedFieldCount))}
+                      </span>
+                    </div>
+                    <div className="mt-3 h-1 w-full overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className="h-full origin-left bg-[#C9A24A] transition-transform duration-200"
+                        style={{ transform: `scaleX(${completedFieldCount / 6})` }}
+                      />
+                    </div>
                   </div>
 
                   {!isSupabaseConfigured && (
@@ -445,7 +519,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                         htmlFor="partner-full-name"
                         className="block text-sm font-medium text-slate-800"
                       >
-                        Full Name <span className="text-red-600">*</span>
+                        {t.fullNameLabel} <span className="text-red-600">*</span>
                       </label>
                       <div className="relative mt-1.5">
                         <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -454,18 +528,63 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                           type="text"
                           required
                           autoComplete="name"
-                          placeholder="e.g., Aarav Patel"
+                          placeholder={t.fullNamePlaceholder}
                           value={form.full_name}
                           onChange={(e) => handleFieldChange('full_name', e.target.value)}
-                          className={`min-h-[44px] w-full rounded-lg border bg-white pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
+                          className={`min-h-[44px] w-full rounded-lg border bg-white pl-10 pr-10 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
                             errors.full_name
                               ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
                               : 'border-slate-300 focus:border-[#0B1426] focus:ring-[#0B1426]/15'
                           }`}
                         />
+                        {fieldChecks.full_name && !errors.full_name && (
+                          <Check
+                            aria-hidden="true"
+                            className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-600"
+                          />
+                        )}
                       </div>
                       {errors.full_name && (
                         <p className="mt-1.5 text-xs text-red-600">{errors.full_name}</p>
+                      )}
+                    </div>
+
+                    {/* Gender (Male / Female) */}
+                    <div>
+                      <label
+                        htmlFor="partner-gender"
+                        className="block text-sm font-medium text-slate-800"
+                      >
+                        {t.genderLabel} <span className="text-red-600">*</span>
+                      </label>
+                      <div className="relative mt-1.5">
+                        <User className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                        <select
+                          id="partner-gender"
+                          required
+                          value={form.gender}
+                          onChange={(e) =>
+                            handleFieldChange('gender', e.target.value as '' | PromoterGender)
+                          }
+                          className={`min-h-[44px] w-full appearance-none rounded-lg border bg-white pl-10 pr-10 py-2.5 text-sm transition-colors focus:outline-none focus:ring-2 ${
+                            form.gender ? 'text-slate-900' : 'text-slate-400'
+                          } ${
+                            errors.gender
+                              ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
+                              : 'border-slate-300 focus:border-[#0B1426] focus:ring-[#0B1426]/15'
+                          }`}
+                        >
+                          <option value="">{t.genderPlaceholder}</option>
+                          <option value="Male">{t.genderMale}</option>
+                          <option value="Female">{t.genderFemale}</option>
+                        </select>
+                        <ChevronDown
+                          aria-hidden="true"
+                          className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                        />
+                      </div>
+                      {errors.gender && (
+                        <p className="mt-1.5 text-xs text-red-600">{errors.gender}</p>
                       )}
                     </div>
 
@@ -476,7 +595,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                           htmlFor="partner-instagram-id"
                           className="block text-sm font-medium text-slate-800"
                         >
-                          Instagram ID <span className="text-red-600">*</span>
+                          {t.instagramLabel} <span className="text-red-600">*</span>
                         </label>
                         <div className="relative mt-1.5">
                           <Instagram className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -484,15 +603,29 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                             id="partner-instagram-id"
                             type="text"
                             required
-                            placeholder="@yourhandle"
+                            placeholder={t.instagramPlaceholder}
                             value={form.instagram_id}
                             onChange={(e) => handleFieldChange('instagram_id', e.target.value)}
-                            className={`min-h-[44px] w-full rounded-lg border bg-white pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
+                            onBlur={() => {
+                              if (form.instagram_id.trim()) {
+                                handleFieldChange(
+                                  'instagram_id',
+                                  normalizeInstagramHandle(form.instagram_id)
+                                );
+                              }
+                            }}
+                            className={`min-h-[44px] w-full rounded-lg border bg-white pl-10 pr-10 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
                               errors.instagram_id
                                 ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
                                 : 'border-slate-300 focus:border-[#0B1426] focus:ring-[#0B1426]/15'
                             }`}
                           />
+                          {fieldChecks.instagram_id && !errors.instagram_id && (
+                            <Check
+                              aria-hidden="true"
+                              className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-600"
+                            />
+                          )}
                         </div>
                         {errors.instagram_id && (
                           <p className="mt-1.5 text-xs text-red-600">{errors.instagram_id}</p>
@@ -504,7 +637,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                           htmlFor="partner-phone"
                           className="block text-sm font-medium text-slate-800"
                         >
-                          Mobile Number <span className="text-red-600">*</span>
+                          {t.phoneLabel} <span className="text-red-600">*</span>
                         </label>
                         <div className="relative mt-1.5">
                           <Phone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -513,15 +646,21 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                             type="tel"
                             required
                             autoComplete="tel"
-                            placeholder="+91 98765 43210"
+                            placeholder={t.phonePlaceholder}
                             value={form.phone}
                             onChange={(e) => handleFieldChange('phone', e.target.value)}
-                            className={`min-h-[44px] w-full rounded-lg border bg-white pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
+                            className={`min-h-[44px] w-full rounded-lg border bg-white pl-10 pr-10 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
                               errors.phone
                                 ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
                                 : 'border-slate-300 focus:border-[#0B1426] focus:ring-[#0B1426]/15'
                             }`}
                           />
+                          {fieldChecks.phone && !errors.phone && (
+                            <Check
+                              aria-hidden="true"
+                              className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-600"
+                            />
+                          )}
                         </div>
                         {errors.phone && (
                           <p className="mt-1.5 text-xs text-red-600">{errors.phone}</p>
@@ -535,7 +674,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                         htmlFor="partner-email"
                         className="block text-sm font-medium text-slate-800"
                       >
-                        Email Address <span className="text-red-600">*</span>
+                        {t.emailLabel} <span className="text-red-600">*</span>
                       </label>
                       <div className="relative mt-1.5">
                         <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -544,15 +683,21 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                           type="email"
                           required
                           autoComplete="email"
-                          placeholder="name@example.com"
+                          placeholder={t.emailPlaceholder}
                           value={form.email}
                           onChange={(e) => handleFieldChange('email', e.target.value)}
-                          className={`min-h-[44px] w-full rounded-lg border bg-white pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
+                          className={`min-h-[44px] w-full rounded-lg border bg-white pl-10 pr-10 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
                             errors.email
                               ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
                               : 'border-slate-300 focus:border-[#0B1426] focus:ring-[#0B1426]/15'
                           }`}
                         />
+                        {fieldChecks.email && !errors.email && (
+                          <Check
+                            aria-hidden="true"
+                            className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-600"
+                          />
+                        )}
                       </div>
                       {errors.email && (
                         <p className="mt-1.5 text-xs text-red-600">{errors.email}</p>
@@ -565,7 +710,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                         htmlFor="partner-location"
                         className="block text-sm font-medium text-slate-800"
                       >
-                        Location (City and State) <span className="text-red-600">*</span>
+                        {t.locationLabel} <span className="text-red-600">*</span>
                       </label>
                       <div className="relative mt-1.5">
                         <MapPin className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -573,15 +718,21 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                           id="partner-location"
                           type="text"
                           required
-                          placeholder="e.g., Surat, Gujarat"
+                          placeholder={t.locationPlaceholder}
                           value={form.location}
                           onChange={(e) => handleFieldChange('location', e.target.value)}
-                          className={`min-h-[44px] w-full rounded-lg border bg-white pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
+                          className={`min-h-[44px] w-full rounded-lg border bg-white pl-10 pr-10 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 transition-colors focus:outline-none focus:ring-2 ${
                             errors.location
                               ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20'
                               : 'border-slate-300 focus:border-[#0B1426] focus:ring-[#0B1426]/15'
                           }`}
                         />
+                        {fieldChecks.location && !errors.location && (
+                          <Check
+                            aria-hidden="true"
+                            className="pointer-events-none absolute right-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-emerald-600"
+                          />
+                        )}
                       </div>
                       {errors.location && (
                         <p className="mt-1.5 text-xs text-red-600">{errors.location}</p>
@@ -603,9 +754,7 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                           <Check className="pointer-events-none absolute h-3.5 w-3.5 text-white opacity-0 peer-checked:opacity-100" />
                         </span>
                         <span className="text-xs leading-relaxed text-slate-600 sm:text-[13px]">
-                          I consent to DigWeb Expert securely storing my registration information
-                          and contacting me regarding official Referral Partner updates and
-                          collaboration opportunities.
+                          {t.consentText}
                         </span>
                       </label>
                       {errors.consent_accepted && (
@@ -623,11 +772,11 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
                         {isSubmitting ? (
                           <>
                             <Loader2 className="h-4 w-4 animate-spin" />
-                            <span>Submitting Registration...</span>
+                            <span>{t.submittingBtn}</span>
                           </>
                         ) : (
                           <>
-                            <span>Become a Referral Partner</span>
+                            <span>{t.becomePartnerCta}</span>
                             <ArrowRight className="h-4 w-4" />
                           </>
                         )}
@@ -648,20 +797,20 @@ export const PublicPortal: React.FC<PublicPortalProps> = ({ onOpenFounderLogin }
             <p className="font-display text-base font-bold tracking-tight text-white">
               DigWeb Expert
             </p>
-            <p className="mt-1 text-xs text-slate-400">
-              Official Referral Partner Portal · Digital Growth &amp; Web Solutions
-            </p>
+            <p className="mt-1 text-xs text-slate-400">{t.footerTagline}</p>
           </div>
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-400">
-            <span>© {new Date().getFullYear()} DigWeb Expert. All rights reserved.</span>
+            <span>
+              {t.footerCopyrightPrefix} {new Date().getFullYear()} {t.footerRights}
+            </span>
             <span aria-hidden="true">·</span>
             <button
               type="button"
               onClick={onOpenFounderLogin}
               className="text-slate-400 underline-offset-4 transition-colors hover:text-[#DFC073] hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#C9A24A]"
             >
-              Founder Login
+              {t.adminPanelLink}
             </button>
           </div>
         </div>

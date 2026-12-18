@@ -3,7 +3,8 @@ import { Loader2 } from 'lucide-react';
 import { FounderDashboard } from './components/FounderDashboard';
 import { FounderLogin } from './components/FounderLogin';
 import { PublicPortal } from './components/PublicPortal';
-import { supabase, verifyAuthorizedFounder } from './lib/supabase';
+import { LanguageProvider } from './i18n/LanguageContext';
+import { verifyAuthorizedFounder } from './lib/supabase';
 import type { AdminUser } from './types/portal';
 
 type AppRoute = 'public' | 'founder-login' | 'founder-dashboard';
@@ -15,7 +16,7 @@ function getRouteFromPath(pathname: string): AppRoute {
   return 'public';
 }
 
-export default function App() {
+function AppContent() {
   const [route, setRoute] = useState<AppRoute>(() =>
     getRouteFromPath(window.location.pathname)
   );
@@ -47,7 +48,7 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Protect admin routes: verify active Supabase session & admin_users authorization
+  // Protect admin routes using server-verified Bearer token session
   useEffect(() => {
     let active = true;
 
@@ -73,26 +74,8 @@ export default function App() {
 
     verifySession();
 
-    const subscription = supabase?.auth.onAuthStateChange(async (_event, session) => {
-      if (!active) return;
-      if (!session) {
-        setAdminUser(null);
-        if (getRouteFromPath(window.location.pathname) === 'founder-dashboard') {
-          navigate('founder-login');
-        }
-        return;
-      }
-      const founder = await verifyAuthorizedFounder();
-      if (!active) return;
-      setAdminUser(founder);
-      if (!founder && getRouteFromPath(window.location.pathname) === 'founder-dashboard') {
-        navigate('founder-login');
-      }
-    });
-
     return () => {
       active = false;
-      subscription?.data.subscription.unsubscribe();
     };
   }, [route, navigate]);
 
@@ -109,7 +92,7 @@ export default function App() {
       <div className="min-h-screen flex items-center justify-center bg-[#080F1E] text-white">
         <div className="flex flex-col items-center gap-3">
           <Loader2 className="h-7 w-7 animate-spin text-[#DFC073]" />
-          <p className="text-sm text-slate-300">Verifying Founder session...</p>
+          <p className="text-sm text-slate-300">Verifying Admin session...</p>
         </div>
       </div>
     );
@@ -136,5 +119,13 @@ export default function App() {
       }}
       onBackToPublic={() => navigate('public')}
     />
+  );
+}
+
+export default function App() {
+  return (
+    <LanguageProvider>
+      <AppContent />
+    </LanguageProvider>
   );
 }

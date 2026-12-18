@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS public.promoters (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   promoter_id text NOT NULL UNIQUE,
   full_name text NOT NULL CHECK (char_length(trim(full_name)) >= 2),
+  gender text CHECK (gender IS NULL OR gender IN ('Male', 'Female')),
   instagram_id text NOT NULL CHECK (char_length(trim(instagram_id)) >= 2),
   email text NOT NULL,
   phone text NOT NULL,
@@ -175,6 +176,7 @@ CREATE POLICY "Public can register as promoter"
   WITH CHECK (
     consent_accepted = true
     AND char_length(trim(full_name)) >= 2
+    AND (gender IS NULL OR gender IN ('Male', 'Female'))
     AND char_length(trim(instagram_id)) >= 2
     AND char_length(trim(email)) >= 5
     AND char_length(trim(phone)) >= 7

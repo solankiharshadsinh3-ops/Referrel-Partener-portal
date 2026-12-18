@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   Edit3,
   Eye,
@@ -9,9 +11,12 @@ import {
   Loader2,
   Plus,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext';
 import {
+  deleteReferral,
   PortalServiceError,
   updateReferral,
   updateReferralPaymentStatus,
@@ -35,9 +40,11 @@ interface ReferralRecordsSectionProps {
   promoters: Promoter[];
   isLoading: boolean;
   selectedReferral: ReferralWithPromoter | null;
+  initialStatusFilter?: 'all' | PaymentStatus;
   onSelectReferral: (referral: ReferralWithPromoter | null) => void;
   onReferralUpdated: (updated: ReferralWithPromoter) => void;
   onStatusUpdated: (id: string, status: PaymentStatus) => void;
+  onReferralDeleted: (id: string) => void;
   onAddReferral: () => void;
 }
 
@@ -59,15 +66,18 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
   promoters,
   isLoading,
   selectedReferral,
+  initialStatusFilter = 'all',
   onSelectReferral,
   onReferralUpdated,
   onStatusUpdated,
+  onReferralDeleted,
   onAddReferral,
 }) => {
+  const { t } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
   const [promoterFilter, setPromoterFilter] = useState('all');
   const [commissionFilter, setCommissionFilter] = useState<'all' | CommissionType>('all');
-  const [statusFilter, setStatusFilter] = useState<'all' | PaymentStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | PaymentStatus>(initialStatusFilter);
   const [isExportingExcel, setIsExportingExcel] = useState(false);
 
   const [editingRecord, setEditingRecord] = useState<ReferralWithPromoter | null>(null);
@@ -75,6 +85,40 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
   const [editError, setEditError] = useState<string | null>(null);
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [copiedPhone, setCopiedPhone] = useState(false);
+
+  useEffect(() => {
+    setStatusFilter(initialStatusFilter);
+  }, [initialStatusFilter]);
+
+  useEffect(() => {
+    if (!selectedReferral && !editingRecord) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (editingRecord) {
+          setEditingRecord(null);
+          setEditForm(null);
+        } else if (selectedReferral) {
+          onSelectReferral(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedReferral, editingRecord, onSelectReferral]);
+
+  const statusCounts = useMemo(() => {
+    let pending = 0;
+    let paid = 0;
+    for (const r of referrals) {
+      if (r.payment_status === 'Paid') paid += 1;
+      else pending += 1;
+    }
+    return { all: referrals.length, pending, paid };
+  }, [referrals]);
 
   const filteredReferrals = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -95,6 +139,15 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
       );
     });
   }, [referrals, searchQuery, promoterFilter, commissionFilter, statusFilter]);
+
+  const filteredSummaryAmount = useMemo(
+    () =>
+      filteredReferrals.reduce(
+        (sum, item) => sum + (Number(item.commission_amount) || 0),
+        0
+      ),
+    [filteredReferrals]
+  );
 
   const openEditModal = (record: ReferralWithPromoter) => {
     setEditingRecord(record);
@@ -188,12 +241,55 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
     if (updatingStatusId) return;
     const nextStatus: PaymentStatus = record.payment_status === 'Paid' ? 'Pending' : 'Paid';
     setUpdatingStatusId(record.id);
+    setActionError(null);
     try {
       await updateReferralPaymentStatus(record.id, nextStatus);
       onStatusUpdated(record.id, nextStatus);
+    } catch (err) {
+      if (err instanceof PortalServiceError) {
+        setActionError(err.message);
+      } else {
+        setActionError('Unable to update payment status right now.');
+      }
     } finally {
       setUpdatingStatusId(null);
     }
+  };
+
+  const handleConfirmDelete = async (id: string) => {
+    if (deletingId) return;
+    setDeletingId(id);
+    setActionError(null);
+    try {
+      await deleteReferral(id);
+      onReferralDeleted(id);
+      setConfirmDeleteId(null);
+    } catch (err) {
+      if (err instanceof PortalServiceError) {
+        setActionError(err.message);
+      } else {
+        setActionError('Unable to delete referral record right now.');
+      }
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleCopyClientPhone = async (phone: string) => {
+    try {
+      await navigator.clipboard.writeText(phone);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = phone;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+    }
+    setCopiedPhone(true);
+    window.setTimeout(() => setCopiedPhone(false), 1800);
   };
 
   const handleExportExcel = async () => {
@@ -207,16 +303,14 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="animate-fade-up space-y-6">
       {/* Header & Actions */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h2 className="font-display text-2xl font-bold tracking-tight text-[#0B1426]">
-            Referral Records
+            {t.referralRecordsHeading}
           </h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Search, filter, update payout status, edit details, and export referral records.
-          </p>
+          <p className="mt-1 text-sm text-slate-600">{t.referralRecordsSubtitle}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -227,7 +321,7 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
             className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Export CSV</span>
+            <span>{t.exportCsv}</span>
           </button>
 
           <button
@@ -237,7 +331,7 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
             className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <FileSpreadsheet className="h-3.5 w-3.5 text-[#A88232]" />
-            <span>{isExportingExcel ? 'Exporting...' : 'Export Excel'}</span>
+            <span>{isExportingExcel ? 'Exporting...' : t.exportExcel}</span>
           </button>
 
           <button
@@ -248,6 +342,57 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
             <Plus className="h-3.5 w-3.5 text-[#DFC073]" />
             <span>Add Referral</span>
           </button>
+        </div>
+      </div>
+
+      {actionError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 p-3.5 text-xs text-red-800"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
+          <span>{actionError}</span>
+        </div>
+      )}
+
+      {/* Segmented Status Filter Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          role="tablist"
+          aria-label="Filter referrals by payment status"
+          className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1"
+        >
+          {[
+            { id: 'all' as const, label: 'All Records', count: statusCounts.all },
+            { id: 'Pending' as const, label: 'Pending', count: statusCounts.pending },
+            { id: 'Paid' as const, label: 'Paid', count: statusCounts.paid },
+          ].map((tab) => {
+            const active = statusFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setStatusFilter(tab.id)}
+                className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                  active
+                    ? 'bg-white text-[#0B1426] shadow-xs'
+                    : 'text-slate-600 hover:text-[#0B1426]'
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span className="text-[11px] font-mono text-slate-400">({tab.count})</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="text-xs text-slate-600 tabular-nums">
+          Filtered Commission Total:{' '}
+          <span className="font-semibold text-[#0B1426]">
+            {formatCurrencyINR(filteredSummaryAmount)}
+          </span>
         </div>
       </div>
 
@@ -445,24 +590,52 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
                         {formatDateTime(r.created_at)}
                       </td>
                       <td className="px-3.5 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => onSelectReferral(r)}
-                            aria-label={`View details for ${r.referral_id}`}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-[#0B1426]"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(r)}
-                            aria-label={`Edit ${r.referral_id}`}
-                            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-[#0B1426]"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
+                        {confirmDeleteId === r.id ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={deletingId === r.id}
+                              onClick={() => handleConfirmDelete(r.id)}
+                              className="rounded-md bg-red-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-red-700"
+                            >
+                              {deletingId === r.id ? '...' : 'Delete'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onSelectReferral(r)}
+                              aria-label={`View details for ${r.referral_id}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-[#0B1426]"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(r)}
+                              aria-label={`Edit ${r.referral_id}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-[#0B1426]"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(r.id)}
+                              aria-label={`Delete ${r.referral_id}`}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:border-red-200 hover:bg-red-50 hover:text-red-600"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -530,23 +703,53 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
-                  <button
-                    type="button"
-                    onClick={() => onSelectReferral(r)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                    <span>View</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openEditModal(r)}
-                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0B1426] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#13203B]"
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                    <span>Edit</span>
-                  </button>
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                  {confirmDeleteId === r.id ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={deletingId === r.id}
+                        onClick={() => handleConfirmDelete(r.id)}
+                        className="inline-flex min-h-[36px] items-center rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white"
+                      >
+                        {deletingId === r.id ? 'Deleting...' : 'Confirm Delete'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(r.id)}
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-red-600 hover:bg-red-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Delete</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSelectReferral(r)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>View</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(r)}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-[#0B1426] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#13203B]"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        <span>Edit</span>
+                      </button>
+                    </>
+                  )}
                 </div>
               </div>
             ))}
@@ -562,7 +765,7 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
           aria-modal="true"
           aria-labelledby="referral-detail-title"
         >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
+          <div className="animate-modal-in max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
             <div className="flex items-start justify-between gap-4 border-b border-slate-100 bg-[#0B1426] px-6 py-5 text-white">
               <div>
                 <p className="font-mono text-xs font-medium text-[#DFC073]">
@@ -602,11 +805,30 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
                   </p>
                 </div>
 
-                <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
-                  <p className="text-xs text-slate-500">Client Mobile Number</p>
-                  <p className="mt-1 font-mono text-sm font-medium text-slate-900 tabular-nums">
-                    {selectedReferral.client_phone}
-                  </p>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div>
+                    <p className="text-xs text-slate-500">Client Mobile Number</p>
+                    <p className="mt-1 font-mono text-sm font-medium text-slate-900 tabular-nums">
+                      {selectedReferral.client_phone}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyClientPhone(selectedReferral.client_phone)}
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
+                  >
+                    {copiedPhone ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        <span className="text-emerald-700">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>Copy</span>
+                      </>
+                    )}
+                  </button>
                 </div>
 
                 <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
@@ -683,7 +905,7 @@ export const ReferralRecordsSection: React.FC<ReferralRecordsSectionProps> = ({
           aria-modal="true"
           aria-labelledby="edit-referral-title"
         >
-          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
+          <div className="animate-modal-in max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-100 bg-[#0B1426] px-6 py-5 text-white">
               <div>
                 <p className="font-mono text-xs text-[#DFC073]">

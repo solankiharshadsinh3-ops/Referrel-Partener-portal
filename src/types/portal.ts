@@ -1,3 +1,4 @@
+export type PromoterGender = 'Male' | 'Female';
 export type CommissionType = 'Normal Commission' | 'Special Offer Commission';
 export type PaymentStatus = 'Pending' | 'Paid';
 
@@ -5,6 +6,7 @@ export interface Promoter {
   id: string;
   promoter_id: string;
   full_name: string;
+  gender?: PromoterGender | null;
   instagram_id: string;
   email: string;
   phone: string;
@@ -42,14 +44,22 @@ export interface ReferralWithPromoter extends Referral {
 }
 
 export interface AdminUser {
-  id: string;
-  auth_user_id: string;
-  role: 'founder' | 'super_admin';
-  created_at: string;
+  userId: string;
+  role: 'founder';
+  mode: 'env' | 'claimed';
+  supabaseAdminReady: boolean;
+}
+
+export interface AdminStatus {
+  mode: 'env' | 'claimed' | 'setup';
+  userIdHint: string;
+  supabaseAdminReady: boolean;
+  supabaseUrlConfigured: boolean;
 }
 
 export interface PromoterRegistrationInput {
   full_name: string;
+  gender: PromoterGender;
   instagram_id: string;
   email: string;
   phone: string;

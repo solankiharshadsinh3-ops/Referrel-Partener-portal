@@ -5,6 +5,7 @@ import {
   Loader2,
   PlusCircle,
 } from 'lucide-react';
+import { useLanguage } from '../i18n/LanguageContext';
 import { createReferral, PortalServiceError } from '../lib/supabase';
 import type {
   CommissionType,
@@ -64,6 +65,7 @@ export const ReferralManagementSection: React.FC<ReferralManagementSectionProps>
   onReferralCreated,
   onViewRecords,
 }) => {
+  const { t } = useLanguage();
   const [form, setForm] = useState<ReferralFormState>(getInitialState);
   const [errors, setErrors] = useState<Partial<Record<keyof ReferralFormState | 'general', string>>>(
     {}
@@ -174,12 +176,9 @@ export const ReferralManagementSection: React.FC<ReferralManagementSectionProps>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h2 className="font-display text-2xl font-bold tracking-tight text-[#0B1426]">
-            Referral Management
+            {t.referralMgmtHeading}
           </h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Manually record verified client referrals and set agreed commission terms for registered
-            promoters.
-          </p>
+          <p className="mt-1 text-sm text-slate-600">{t.referralMgmtSubtitle}</p>
         </div>
 
         <button
